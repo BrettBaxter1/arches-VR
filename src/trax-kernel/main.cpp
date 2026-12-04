@@ -48,22 +48,23 @@ static std::atomic_uint node_steps = 0;
 static std::atomic_uint prim_steps = 0;
 #endif
 
-inline static rtm::vec3 trace_albedo(const TRaXKernelArgs& args, uint index,
-	const rtm::Ray& ray, IntersectStats& stats)
+inline static bool trace_scene(const TRaXKernelArgs& args, uint index,
+	const rtm::Ray& ray, rtm::Hit& hit, IntersectStats& stats)
 {
-	rtm::Hit hit(ray.t_max, rtm::vec2(0.0f), ~0u);
 #if defined(__riscv) && (TRAX_USE_RT_CORE)
 	_traceray<0x0u>(index, ray, hit);
 #else
 	intersect(args.nodes, args.ft_blocks, ray, hit, stats);
 #endif
-	if(hit.t >= ray.t_max)
-		return rtm::vec3(0.0f);
+	return hit.t < ray.t_max;
+}
 
+inline static rtm::vec3 sample_albedo(const TRaXKernelArgs& args, const rtm::Hit& hit)
+{
 	const uint32_t mat_id = args.material_indices[hit.id];
 	rtm::Material& mat = args.materials[mat_id];
 	if(!mat.use_am)
-		return rtm::vec3(1.0f, 0.0f, 1.0f);
+		return mat.albedo;
 
 	const rtm::uvec3 tci = args.tex_coord_indices[hit.id];
 	const rtm::vec2 tc = args.tex_coords[tci[0]] * hit.bc[0] +
@@ -71,6 +72,84 @@ inline static rtm::vec3 trace_albedo(const TRaXKernelArgs& args, uint index,
 		args.tex_coords[tci[2]] * (1.0f - hit.bc[0] - hit.bc[1]);
 	const rtm::vec4 albedo = sample2d(&mat.albedo_texture, tc);
 	return rtm::vec3(albedo.x, albedo.y, albedo.z);
+}
+
+inline static rtm::vec3 trace_albedo(const TRaXKernelArgs& args, uint index,
+	const rtm::Ray& ray, IntersectStats& stats)
+{
+	rtm::Hit hit(ray.t_max, rtm::vec2(0.0f), ~0u);
+	if(!trace_scene(args, index, ray, hit, stats))
+		return rtm::vec3(0.0f);
+	// Preserve the existing untextured-material display in single-hit mode.
+	if(!args.materials[args.material_indices[hit.id]].use_am)
+		return rtm::vec3(1.0f, 0.0f, 1.0f);
+	return sample_albedo(args, hit);
+}
+
+inline static rtm::vec3 trace_multibounce(const TRaXKernelArgs& args, uint index,
+	rtm::Ray ray, uint32_t sample, IntersectStats& stats)
+{
+	if(ray.t_max <= ray.t_min)
+		return rtm::vec3(0.0f);
+	// Vary each path, sharing its seed across RGB rays to reduce color noise.
+	rtm::RNG rng(index ^ rtm::RNG::hash(sample));
+	rtm::vec3 radiance(0.0f);
+	rtm::vec3 throughput(1.0f);
+	for(uint32_t bounce = 0; ; ++bounce)
+	{
+		rtm::Hit hit(ray.t_max, rtm::vec2(0.0f), ~0u);
+		if(!trace_scene(args, index, ray, hit, stats))
+		{
+			// A dim white environment also illuminates paths through openings.
+			radiance += throughput * 0.2f;
+			break;
+		}
+
+		const rtm::Material& mat = args.materials[args.material_indices[hit.id]];
+		if(mat.model == rtm::Material::EMISSIVE)
+		{
+			radiance += throughput * mat.albedo;
+			break;
+		}
+
+		const rtm::uvec3 vi = args.vertex_indices[hit.id];
+		const rtm::vec3 v0 = args.vertices[vi[0]];
+		rtm::vec3 normal = rtm::normalize(rtm::cross(
+			args.vertices[vi[1]] - v0, args.vertices[vi[2]] - v0));
+		if(rtm::dot(normal, ray.d) > 0.0f)
+			normal = -normal;
+		const rtm::vec3 albedo = rtm::clamp(sample_albedo(args, hit));
+		const rtm::vec3 position = ray.o + ray.d * hit.t;
+		const float epsilon = rtm::max(0.0001f, 0.00001f *
+			rtm::max(rtm::abs(position.x), rtm::max(rtm::abs(position.y), rtm::abs(position.z))));
+		const rtm::vec3 origin = position + normal * epsilon;
+
+		const float cosine = rtm::dot(normal, args.light_dir);
+		if(cosine > 0.0f)
+		{
+			rtm::Ray shadow;
+			shadow.o = origin;
+			shadow.d = args.light_dir;
+			shadow.t_min = epsilon;
+			shadow.t_max = T_MAX;
+			rtm::Hit blocker(shadow.t_max, rtm::vec2(0.0f), ~0u);
+			if(!trace_scene(args, index, shadow, blocker, stats))
+				radiance += throughput * albedo * cosine;
+		}
+		if(bounce == args.max_bounces)
+			break;
+
+		// For a Lambertian BRDF sampled with a cosine-weighted hemisphere,
+		// BRDF * cosine / PDF reduces to the surface albedo.
+		throughput *= albedo;
+		if(rtm::max(throughput.x, rtm::max(throughput.y, throughput.z)) <= 0.0f)
+			break;
+		ray.o = origin;
+		ray.d = rtm::cosine_sample_hemisphere(normal, rng);
+		ray.t_min = epsilon;
+		ray.t_max = T_MAX;
+	}
+	return radiance;
 }
 
 inline static void kernel(const TRaXKernelArgs& args)
@@ -93,42 +172,7 @@ inline static void kernel(const TRaXKernelArgs& args)
 			continue;
 		}
 		
-		rtm::RNG rng(fb_index);
 		IntersectStats stats;
-
-	#if 0
-		float radiance = 0.0f;
-		for(uint32_t i = 0; i < SPP; ++i)
-		{
-			float throughput = 1.0f;
-			rtm::Ray ray = args.pregen_rays ? args.rays[fb_index] : args.cameras[eye].generate_ray_through_pixel(x, y, args.projection_offsets[eye], nullptr);
-			for(uint32_t j = 0; j < 3; ++j)
-			{
-				rtm::Hit hit(ray.t_max, rtm::vec2(0.0f), ~0u);
-			#if defined(__riscv) && (TRAX_USE_RT_CORE)
-				_traceray<0x0u>(index, ray, hit);
-			#else
-				intersect(args.nodes, args.ftbs, ray, hit, stats);
-			#endif
-
-				if(hit.t >= ray.t_max)
-				{
-					radiance += throughput * 2.0f;
-					break;
-				}
-
-				rtm::vec3 n = args.tris[hit.id].normal();
-				uint hash = rtm::RNG::hash(hit.id) | 0xff'00'00'00;
-
-				ray.o += ray.d * hit.t;
-				ray.d = cosine_sample_hemisphere(n, rng); // generate secondray rays
-				throughput *= 0.8f;
-			}
-		}
-
-		args.framebuffer[fb_index] = (stats.node_steps * sizeof(rtm::CWBVH::Node) + stats.prim_steps * sizeof(rtm::FTB)) / SPP;
-		//args.framebuffer[fb_index] = encode_pixel(radiance / SPP);
-	#else 
 		rtm::vec3 samples[3];
 		rtm::vec3 color(0.0f);
 		uint32_t traced_slots = 0u;
@@ -140,13 +184,20 @@ inline static void kernel(const TRaXKernelArgs& args)
 				const rtm::Ray ray = args.pregen_rays ?
 					args.rays[(uint64_t)slot * args.framebuffer_size + fb_index] :
 					generate_lens_ray(args, eye, x, y, channel);
-				samples[slot] = trace_albedo(args, index, ray, stats);
+				if(args.multi_bounce)
+				{
+					rtm::vec3 sum(0.0f);
+					for(uint32_t sample = 0; sample < args.samples_per_pixel; ++sample)
+						sum += trace_multibounce(args, index, ray, sample, stats);
+					samples[slot] = sum / static_cast<float>(args.samples_per_pixel);
+				}
+				else
+					samples[slot] = trace_albedo(args, index, ray, stats);
 				++traced_slots;
 			}
 			color[channel] = samples[slot][channel];
 		}
 		args.framebuffer[fb_index] = encode_pixel(color);
-	#endif
 	#ifndef __riscv
 		node_steps += stats.node_steps;
 		prim_steps += stats.prim_steps;
@@ -224,6 +275,9 @@ int main(int argc, char* argv[])
 	args.framebuffer = fb_vec.data();
 
 	args.pregen_rays = sim_config.get_int("pregen-rays");
+	args.multi_bounce = sim_config.get_int("multi-bounce") != 0;
+	args.max_bounces = sim_config.get_int("max-bounces");
+	args.samples_per_pixel = sim_config.get_int("samples-per-pixel");
 	//SetPriorityClass(GetCurrentProcess(), REALTIME_PRIORITY_CLASS);
 
 	args.light_dir = rtm::normalize(rtm::vec3(4.5f, 42.5f, 5.0f));

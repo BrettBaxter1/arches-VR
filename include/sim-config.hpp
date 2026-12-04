@@ -96,6 +96,9 @@ public:
 		set_param("foveation-outer-rate", 1);
 		set_param("pregen-rays", 0);
 		set_param("pregen-bounce", 1);
+		set_param("multi-bounce", 0);
+		set_param("max-bounces", 3);
+		set_param("samples-per-pixel", 16);
 		set_param("bvh-preset", 0);
 		set_param("bvh-merging", 0);
 	}
@@ -116,6 +119,12 @@ public:
 		}
 
 		set_param("arch-id", index_of(arch_names, get_string("arch-name"), "arch-name"));
+		if((get_int("multi-bounce") != 0 && get_int("multi-bounce") != 1) ||
+			get_int("max-bounces") < 0 || get_int("samples-per-pixel") < 1)
+		{
+			printf("Error: multi-bounce must be 0 or 1, max-bounces must be nonnegative, and samples-per-pixel must be positive\n");
+			exit(1);
+		}
 
 		int scene_id = -1;
 		for(int i = 0; i < (int)scene_configs.size(); ++i)

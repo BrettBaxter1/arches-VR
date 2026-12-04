@@ -74,6 +74,12 @@ struct TRaXKernelArgs
 	float foveation_outer_radius;
 	uint32_t foveation_mid_rate;
 	uint32_t foveation_outer_rate;
+
+	bool multi_bounce;
+	// Maximum number of secondary diffuse rays after the initial camera ray.
+	uint32_t max_bounces;
+	// Independent diffuse paths per lens ray, averaged before pixel encoding.
+	uint32_t samples_per_pixel;
 };
 
 // Return a compact ray-plane index, reusing traces for equal channel mappings.
