@@ -26,6 +26,8 @@ struct TRaXKernelArgs
 
 	rtm::Camera camera;
 	rtm::vec3 light_dir;
+	// Pregenerated rays are stored in channel-major stereo planes. Channels with
+	// identical lens mappings share a plane (see lens_ray_slot).
 	rtm::Ray* rays;
 	rtm::CWBVH::Node* nodes;
 	rtm::FTB* ft_blocks;
@@ -49,9 +51,10 @@ struct TRaXKernelArgs
 	rtm::Camera cameras[2];
 	rtm::vec2 projection_offsets[2];
 
-	// Second-stage post-processing data. The stereo renderer writes framebuffer;
-	// the post-processing kernel reads it and writes this buffer.
+	// The renderer writes lens-corrected RGB samples; the second stage only
+	// reconstructs skipped foveated pixels into this separate output buffer.
 	uint32_t* postprocess_framebuffer;
+	// Lens calibration is applied to primary rays, before tracing the scene.
 	rtm::vec2 lens_centers[2];
 	float lens_k1;
 	float lens_k2;
@@ -72,6 +75,41 @@ struct TRaXKernelArgs
 	uint32_t foveation_mid_rate;
 	uint32_t foveation_outer_rate;
 };
+
+// Return a compact ray-plane index, reusing traces for equal channel mappings.
+inline uint32_t lens_ray_slot(const TRaXKernelArgs& args, uint32_t channel)
+{
+	if(channel == 0u || (args.lens_k1 == 0.0f && args.lens_k2 == 0.0f) ||
+		args.lens_chromatic_scale[channel] == args.lens_chromatic_scale[0])
+		return 0u;
+	if(channel == 1u || args.lens_chromatic_scale[channel] == args.lens_chromatic_scale[1])
+		return 1u;
+	return args.lens_chromatic_scale[1] == args.lens_chromatic_scale[0] ? 1u : 2u;
+}
+
+inline uint32_t lens_ray_count(const TRaXKernelArgs& args)
+{
+	const uint32_t green = lens_ray_slot(args, 1u);
+	const uint32_t blue = lens_ray_slot(args, 2u);
+	return (green > blue ? green : blue) + 1u;
+}
+
+inline rtm::Ray generate_lens_ray(const TRaXKernelArgs& args, uint32_t eye,
+	uint32_t x, uint32_t y, uint32_t channel)
+{
+	if(args.lens_k1 == 0.0f && args.lens_k2 == 0.0f)
+		return args.cameras[eye].generate_ray_through_pixel(x, y, args.projection_offsets[eye], nullptr);
+	const rtm::vec2 uv(((float)x + 0.5f) / (float)args.eye_width,
+		((float)y + 0.5f) / (float)args.eye_height);
+	const rtm::vec2 center = args.lens_centers[eye];
+	const rtm::vec2 delta = (uv - center) * 2.0f;
+	const float r2 = delta.x * delta.x + delta.y * delta.y;
+	const float scale = args.lens_chromatic_scale[channel];
+	const float radial = 1.0f + (args.lens_k1 * scale) * r2 +
+		(args.lens_k2 * scale) * r2 * r2;
+	const rtm::vec2 source_uv = center + delta * (radial * 0.5f);
+	return args.cameras[eye].generate_ray_through_uv(source_uv, args.projection_offsets[eye]);
+}
 
 inline uint32_t foveation_rate(const TRaXKernelArgs& args, uint32_t x, uint32_t y)
 {

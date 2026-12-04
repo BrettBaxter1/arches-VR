@@ -195,21 +195,14 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 	rtm::Mesh mesh(datasets_folder + scene_name + ".obj");
 	rtm::CWBVH bvh(mesh, (cache_folder + scene_name + ".bvh").c_str(), sim_config.get_int("bvh-preset"), sim_config.get_int("bvh-merging"));
 
-	std::vector<rtm::Ray> rays(args.framebuffer_size);
+	std::vector<rtm::Ray> rays;
 	if(args.pregen_rays)
 	{
-		std::vector<rtm::Ray> eye_rays(pixels_per_eye);
-		for(uint32_t eye = 0; eye < args.eye_count; ++eye)
-		{
 	#if USE_HECWBVH_V1
-			pregen_rays(&bvh.nodes[0], &bvh.nodes[0].ftb, mesh, args.eye_width, args.eye_height,
-				args.cameras[eye], pregen_bounce, eye_rays, "", args.projection_offsets[eye]);
+		pregen_lens_rays(args, &bvh.nodes[0], &bvh.nodes[0].ftb, mesh, pregen_bounce, rays);
 	#else
-			pregen_rays(&bvh.nodes[0], &bvh.ftbs[0], mesh, args.eye_width, args.eye_height,
-				args.cameras[eye], pregen_bounce, eye_rays, "", args.projection_offsets[eye]);
+		pregen_lens_rays(args, bvh.nodes.data(), bvh.ftbs.data(), mesh, pregen_bounce, rays);
 	#endif
-			std::copy(eye_rays.begin(), eye_rays.end(), rays.begin() + eye * pixels_per_eye);
-		}
 		args.rays = write_vector(drams, xbar, 256, rays, heap_address);
 	}
 

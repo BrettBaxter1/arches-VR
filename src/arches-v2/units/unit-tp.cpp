@@ -261,6 +261,9 @@ void UnitTP::clock_fall()
 	uint thread_id = _thread_exec_arbiter.get_index();
 	if(thread_id == ~0u) thread_id = _last_thread_id;
 	ThreadData& thread = _thread_data[thread_id];
+	// An empty arbiter may leave other threads waiting for memory. Replaying a
+	// halted thread's return would count it again and terminate the TP early.
+	if(thread.pc == 0x0ull) return;
 
 	DecodePhase stall_phase;
 	ISA::RISCV::InstrType stall_type;
@@ -335,7 +338,13 @@ void UnitTP::clock_fall()
 			req.dst.push(thread_id, 4);
 			req.port = _tp_index;
 			if(thread.instr_info.instr_type == ISA::RISCV::InstrType::STORE)
+			{
 				req.flags.omit_cache = 0b1111;
+				// Keep the kernel alive until posted stores reach DRAM, including
+				// time spent in cache/interconnect queues after the TP returns.
+				req.flags.track_store_completion = 1;
+				simulator->units_executing++;
+			}
 			_set_dependancies(thread_id);
 
 			UnitMemoryBase* mem = (UnitMemoryBase*)_unit_table[(uint)thread.instr_info.instr_type];

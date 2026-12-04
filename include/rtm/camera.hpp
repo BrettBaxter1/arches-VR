@@ -55,6 +55,13 @@ public:
 		if(rng) uv += rng->randv2();
 		else    uv += rtm::vec2(0.5f);
 		uv *= _recip_res;
+		return generate_ray_through_uv(uv, projection_offset);
+	}
+
+	// Continuous image-plane coordinates allow lens-aware ray generation without
+	// rounding to another pixel. Coordinates outside [0, 1] are valid directions.
+	Ray generate_ray_through_uv(rtm::vec2 uv, rtm::vec2 projection_offset = rtm::vec2(0.0f)) const
+	{
 		uv -= rtm::vec2(0.5f);
 		uv += projection_offset;
 

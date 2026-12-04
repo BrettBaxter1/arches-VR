@@ -48,6 +48,31 @@ static std::atomic_uint node_steps = 0;
 static std::atomic_uint prim_steps = 0;
 #endif
 
+inline static rtm::vec3 trace_albedo(const TRaXKernelArgs& args, uint index,
+	const rtm::Ray& ray, IntersectStats& stats)
+{
+	rtm::Hit hit(ray.t_max, rtm::vec2(0.0f), ~0u);
+#if defined(__riscv) && (TRAX_USE_RT_CORE)
+	_traceray<0x0u>(index, ray, hit);
+#else
+	intersect(args.nodes, args.ft_blocks, ray, hit, stats);
+#endif
+	if(hit.t >= ray.t_max)
+		return rtm::vec3(0.0f);
+
+	const uint32_t mat_id = args.material_indices[hit.id];
+	rtm::Material& mat = args.materials[mat_id];
+	if(!mat.use_am)
+		return rtm::vec3(1.0f, 0.0f, 1.0f);
+
+	const rtm::uvec3 tci = args.tex_coord_indices[hit.id];
+	const rtm::vec2 tc = args.tex_coords[tci[0]] * hit.bc[0] +
+		args.tex_coords[tci[1]] * hit.bc[1] +
+		args.tex_coords[tci[2]] * (1.0f - hit.bc[0] - hit.bc[1]);
+	const rtm::vec4 albedo = sample2d(&mat.albedo_texture, tc);
+	return rtm::vec3(albedo.x, albedo.y, albedo.z);
+}
+
 inline static void kernel(const TRaXKernelArgs& args)
 {
 	const uint32_t pixels_per_eye = args.eye_width * args.eye_height;
@@ -61,7 +86,7 @@ inline static void kernel(const TRaXKernelArgs& args)
 
 		// Fixed foveated sampling: only representative pixels in the middle
 		// and peripheral regions launch rays. The post-process kernel fills the
-		// skipped pixels from these samples before applying lens distortion.
+		// skipped pixels from these already lens-corrected RGB samples.
 		if(!foveation_should_trace(args, x, y))
 		{
 			args.framebuffer[fb_index] = 0xff000000u;
@@ -104,39 +129,23 @@ inline static void kernel(const TRaXKernelArgs& args)
 		args.framebuffer[fb_index] = (stats.node_steps * sizeof(rtm::CWBVH::Node) + stats.prim_steps * sizeof(rtm::FTB)) / SPP;
 		//args.framebuffer[fb_index] = encode_pixel(radiance / SPP);
 	#else 
-		rtm::Ray ray = args.pregen_rays ? args.rays[fb_index] : args.cameras[eye].generate_ray_through_pixel(x, y, args.projection_offsets[eye], nullptr);
-		rtm::Hit hit(ray.t_max, rtm::vec2(0.0f), ~0u);
-			
-	#if defined(__riscv) && (TRAX_USE_RT_CORE)
-		_traceray<0x0u>(index, ray, hit);
-	#else
-		intersect(args.nodes, args.ft_blocks, ray, hit, stats);
-	#endif
-
-		if(hit.t < ray.t_max)
+		rtm::vec3 samples[3];
+		rtm::vec3 color(0.0f);
+		uint32_t traced_slots = 0u;
+		for(uint32_t channel = 0; channel < 3u; ++channel)
 		{
-			uint32_t mat_id = args.material_indices[hit.id];
-			rtm::Material& mat = args.materials[mat_id];
-			rtm::uvec3 tci = args.tex_coord_indices[hit.id];
-			rtm::vec2 tc = args.tex_coords[tci[0]] * hit.bc[0] + args.tex_coords[tci[1]] * hit.bc[1] + args.tex_coords[tci[2]] * (1.0f - hit.bc[0] - hit.bc[1]);
-
-			rtm::vec4 albedo;
-			if(mat.use_am)
+			const uint32_t slot = lens_ray_slot(args, channel);
+			if(slot == traced_slots)
 			{
-				albedo = sample2d(&mat.albedo_texture, tc);
+				const rtm::Ray ray = args.pregen_rays ?
+					args.rays[(uint64_t)slot * args.framebuffer_size + fb_index] :
+					generate_lens_ray(args, eye, x, y, channel);
+				samples[slot] = trace_albedo(args, index, ray, stats);
+				++traced_slots;
 			}
-			else
-			{
-				albedo = rtm::vec4(1.0f, 0.0f, 1.0f, 1.0f);
-			}
-
-			//args.framebuffer[fb_index] = rtm::RNG::hash(mat.use_am) | 0xff000000;
-			args.framebuffer[fb_index] = encode_pixel(rtm::vec3(albedo.x, albedo.y, albedo.z));
+			color[channel] = samples[slot][channel];
 		}
-		else
-		{
-			args.framebuffer[fb_index] = 0xff000000;
-		}
+		args.framebuffer[fb_index] = encode_pixel(color);
 	#endif
 	#ifndef __riscv
 		node_steps += stats.node_steps;
@@ -223,6 +232,13 @@ int main(int argc, char* argv[])
 	args.cameras[1] = sim_config.cameras[1];
 	args.projection_offsets[0] = sim_config.projection_offsets[0];
 	args.projection_offsets[1] = sim_config.projection_offsets[1];
+	args.lens_centers[0] = rtm::vec2(0.5f, 0.5f);
+	args.lens_centers[1] = rtm::vec2(0.5f, 0.5f);
+	args.lens_k1 = sim_config.get_float("lens-k1");
+	args.lens_k2 = sim_config.get_float("lens-k2");
+	args.lens_chromatic_scale[0] = sim_config.get_float("lens-chromatic-red");
+	args.lens_chromatic_scale[1] = sim_config.get_float("lens-chromatic-green");
+	args.lens_chromatic_scale[2] = sim_config.get_float("lens-chromatic-blue");
 	args.foveation_center = rtm::vec2(sim_config.get_float("foveation-center-x"),
 		sim_config.get_float("foveation-center-y"));
 	args.foveation_inner_radius = sim_config.get_float("foveation-inner-radius");
@@ -321,16 +337,10 @@ int main(int argc, char* argv[])
 	args.ft_blocks = bvh.ftbs.data();
 #endif
 
-	std::vector<rtm::Ray> rays(args.framebuffer_size);
+	std::vector<rtm::Ray> rays;
 	if(args.pregen_rays)
 	{
-		std::vector<rtm::Ray> eye_rays(pixels_per_eye);
-		for(uint32_t eye = 0; eye < args.eye_count; ++eye)
-		{
-			pregen_rays(args.nodes, args.ft_blocks, mesh, args.eye_width, args.eye_height,
-				args.cameras[eye], pregen_bounce, eye_rays, "", args.projection_offsets[eye]);
-			std::copy(eye_rays.begin(), eye_rays.end(), rays.begin() + eye * pixels_per_eye);
-		}
+		pregen_lens_rays(args, args.nodes, args.ft_blocks, mesh, pregen_bounce, rays);
 		args.rays = rays.data();
 	}
 

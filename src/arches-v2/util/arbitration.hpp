@@ -55,7 +55,7 @@ public:
 		if(num_pending() == 0)
 			return ~0u;
 
-		MASK_T rot_mask = rotr(_pending, _priority_index); //rotate the mask so the last index flag is in the 0 bit
+		auto rot_mask = rotr(_pending, _priority_index); // preserve widened rotation bits for narrow masks
 		uint offset = ctz(rot_mask); //count the number of 0s till the next 1
 		uint grant_index = (_priority_index + offset) % (sizeof(MASK_T) * 8); //grant the next set bit
 		_priority_index = grant_index; //make the grant bit the highest priority bit so that it will continue to be granted until removed
