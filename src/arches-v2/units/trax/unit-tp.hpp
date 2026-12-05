@@ -73,6 +73,13 @@ private:
 			//	float_regs_pending[instr.rd + i] = (uint8_t)ISA::RISCV::InstrType::CUSTOM2;
 			float_regs_pending[instr.rd] = (uint8_t)ISA::RISCV::InstrType::CUSTOM2;
 		}
+		else if(instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM3) //SAMPLE2D
+		{
+			// The texture unit returns RGBA together. Consumers may use any
+			// channel first, so all four registers must wait for the return.
+			for(uint i = 0; i < sizeof(rtm::vec4) / sizeof(float); ++i)
+				float_regs_pending[instr.rd + i] = (uint8_t)ISA::RISCV::InstrType::CUSTOM3;
+		}
 		else if(instr_info.instr_type == ISA::RISCV::InstrType::CUSTOM7) //TRACE RAY
 		{
 			for(uint i = 0; i < sizeof(rtm::Hit) / sizeof(float); ++i)

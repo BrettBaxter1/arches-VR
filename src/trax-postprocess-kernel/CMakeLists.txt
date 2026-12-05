@@ -1,5 +1,6 @@
 set(POSTPROCESS_SOURCES
   "main.cpp"
+  "postprocess.hpp"
 )
 
 add_executable(trax-postprocess ${POSTPROCESS_SOURCES})

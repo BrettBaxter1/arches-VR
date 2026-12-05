@@ -3,6 +3,7 @@
 #include "include.hpp"
 #include "intersect.hpp"
 #include "custom-instr.hpp"
+#include "../trax-postprocess-kernel/postprocess.hpp"
 
 #ifndef __riscv
 #include "sim-config.hpp"
@@ -91,7 +92,7 @@ inline static rtm::vec3 trace_multibounce(const TRaXKernelArgs& args, uint index
 {
 	if(ray.t_max <= ray.t_min)
 		return rtm::vec3(0.0f);
-	// Vary each path, sharing its seed across RGB rays to reduce color noise.
+	// Each path carries all three color channels through the same bounces.
 	rtm::RNG rng(index ^ rtm::RNG::hash(sample));
 	rtm::vec3 radiance(0.0f);
 	rtm::vec3 throughput(1.0f);
@@ -165,7 +166,7 @@ inline static void kernel(const TRaXKernelArgs& args)
 
 		// Fixed foveated sampling: only representative pixels in the middle
 		// and peripheral regions launch rays. The post-process kernel fills the
-		// skipped pixels from these already lens-corrected RGB samples.
+		// skipped pixels and applies chromatic correction to these RGB samples.
 		if(!foveation_should_trace(args, x, y))
 		{
 			args.framebuffer[fb_index] = 0xff000000u;
@@ -173,30 +174,18 @@ inline static void kernel(const TRaXKernelArgs& args)
 		}
 		
 		IntersectStats stats;
-		rtm::vec3 samples[3];
-		rtm::vec3 color(0.0f);
-		uint32_t traced_slots = 0u;
-		for(uint32_t channel = 0; channel < 3u; ++channel)
+		const rtm::Ray ray = args.pregen_rays ? args.rays[fb_index] :
+			generate_lens_ray(args, eye, x, y);
+		rtm::vec3 color;
+		if(args.multi_bounce)
 		{
-			const uint32_t slot = lens_ray_slot(args, channel);
-			if(slot == traced_slots)
-			{
-				const rtm::Ray ray = args.pregen_rays ?
-					args.rays[(uint64_t)slot * args.framebuffer_size + fb_index] :
-					generate_lens_ray(args, eye, x, y, channel);
-				if(args.multi_bounce)
-				{
-					rtm::vec3 sum(0.0f);
-					for(uint32_t sample = 0; sample < args.samples_per_pixel; ++sample)
-						sum += trace_multibounce(args, index, ray, sample, stats);
-					samples[slot] = sum / static_cast<float>(args.samples_per_pixel);
-				}
-				else
-					samples[slot] = trace_albedo(args, index, ray, stats);
-				++traced_slots;
-			}
-			color[channel] = samples[slot][channel];
+			rtm::vec3 sum(0.0f);
+			for(uint32_t sample = 0; sample < args.samples_per_pixel; ++sample)
+				sum += trace_multibounce(args, index, ray, sample, stats);
+			color = sum / static_cast<float>(args.samples_per_pixel);
 		}
+		else
+			color = trace_albedo(args, index, ray, stats);
 		args.framebuffer[fb_index] = encode_pixel(color);
 	#ifndef __riscv
 		node_steps += stats.node_steps;
@@ -440,27 +429,15 @@ int main(int argc, char* argv[])
 		args.framebuffer[i] = encode_pixel(palette((args.framebuffer[i] - 4464.0f) / (8664.0f - 4464.0f)));
 #endif
 
-	// Native TRaX does not run the post-process kernel, so reconstruct the
-	// skipped fixed-foveation samples before writing its output images.
-	if(args.foveation_mid_rate > 1u || args.foveation_outer_rate > 1u)
+	// Use the same chromatic/foveation reconstruction as the simulated second
+	// stage, reading the completed render into a separate destination buffer.
+	std::vector<uint32_t> postprocess_framebuffer(args.framebuffer_size);
+	for(uint32_t eye = 0; eye < args.eye_count; ++eye)
 	{
-		for(uint32_t eye = 0; eye < args.eye_count; ++eye)
-		{
-			uint32_t* eye_framebuffer = args.framebuffer + eye * pixels_per_eye;
-			for(uint32_t y = 0; y < args.eye_height; ++y)
-			{
-				for(uint32_t x = 0; x < args.eye_width; ++x)
-				{
-					if(foveation_should_trace(args, x, y))
-						continue;
-					uint32_t source_x;
-					uint32_t source_y;
-					foveation_source_pixel(args, x, y, source_x, source_y);
-					eye_framebuffer[y * args.eye_width + x] =
-						eye_framebuffer[source_y * args.eye_width + source_x];
-				}
-			}
-		}
+		for(uint32_t y = 0; y < args.eye_height; ++y)
+			for(uint32_t x = 0; x < args.eye_width; ++x)
+				postprocess_framebuffer[eye * pixels_per_eye + y * args.eye_width + x] =
+					postprocess_pixel(args, eye, x, y);
 	}
 
 	stbi_flip_vertically_on_write(true);
@@ -469,7 +446,7 @@ int main(int argc, char* argv[])
 	std::vector<uint32_t> display_framebuffer(args.display_width * args.display_height * 2);
 	for(uint32_t eye = 0; eye < args.eye_count; ++eye)
 	{
-		const uint32_t* source = args.framebuffer + eye * pixels_per_eye;
+		const uint32_t* source = postprocess_framebuffer.data() + eye * pixels_per_eye;
 		uint32_t* destination = display_framebuffer.data() + eye * args.display_width * args.display_height;
 		for(uint32_t y = 0; y < args.display_height; ++y)
 			for(uint32_t x = 0; x < args.display_width; ++x)

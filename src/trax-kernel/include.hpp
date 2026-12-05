@@ -26,8 +26,7 @@ struct TRaXKernelArgs
 
 	rtm::Camera camera;
 	rtm::vec3 light_dir;
-	// Pregenerated rays are stored in channel-major stereo planes. Channels with
-	// identical lens mappings share a plane (see lens_ray_slot).
+	// One lens-distorted RGB ray per pixel, stored in consecutive stereo planes.
 	rtm::Ray* rays;
 	rtm::CWBVH::Node* nodes;
 	rtm::FTB* ft_blocks;
@@ -51,8 +50,8 @@ struct TRaXKernelArgs
 	rtm::Camera cameras[2];
 	rtm::vec2 projection_offsets[2];
 
-	// The renderer writes lens-corrected RGB samples; the second stage only
-	// reconstructs skipped foveated pixels into this separate output buffer.
+	// The renderer writes lens-distorted RGB samples. The second stage applies
+	// chromatic correction and reconstructs foveation into this separate buffer.
 	uint32_t* postprocess_framebuffer;
 	// Lens calibration is applied to primary rays, before tracing the scene.
 	rtm::vec2 lens_centers[2];
@@ -78,30 +77,12 @@ struct TRaXKernelArgs
 	bool multi_bounce;
 	// Maximum number of secondary diffuse rays after the initial camera ray.
 	uint32_t max_bounces;
-	// Independent diffuse paths per lens ray, averaged before pixel encoding.
+	// Independent RGB diffuse paths per pixel, averaged before pixel encoding.
 	uint32_t samples_per_pixel;
 };
 
-// Return a compact ray-plane index, reusing traces for equal channel mappings.
-inline uint32_t lens_ray_slot(const TRaXKernelArgs& args, uint32_t channel)
-{
-	if(channel == 0u || (args.lens_k1 == 0.0f && args.lens_k2 == 0.0f) ||
-		args.lens_chromatic_scale[channel] == args.lens_chromatic_scale[0])
-		return 0u;
-	if(channel == 1u || args.lens_chromatic_scale[channel] == args.lens_chromatic_scale[1])
-		return 1u;
-	return args.lens_chromatic_scale[1] == args.lens_chromatic_scale[0] ? 1u : 2u;
-}
-
-inline uint32_t lens_ray_count(const TRaXKernelArgs& args)
-{
-	const uint32_t green = lens_ray_slot(args, 1u);
-	const uint32_t blue = lens_ray_slot(args, 2u);
-	return (green > blue ? green : blue) + 1u;
-}
-
 inline rtm::Ray generate_lens_ray(const TRaXKernelArgs& args, uint32_t eye,
-	uint32_t x, uint32_t y, uint32_t channel)
+	uint32_t x, uint32_t y)
 {
 	if(args.lens_k1 == 0.0f && args.lens_k2 == 0.0f)
 		return args.cameras[eye].generate_ray_through_pixel(x, y, args.projection_offsets[eye], nullptr);
@@ -110,9 +91,7 @@ inline rtm::Ray generate_lens_ray(const TRaXKernelArgs& args, uint32_t eye,
 	const rtm::vec2 center = args.lens_centers[eye];
 	const rtm::vec2 delta = (uv - center) * 2.0f;
 	const float r2 = delta.x * delta.x + delta.y * delta.y;
-	const float scale = args.lens_chromatic_scale[channel];
-	const float radial = 1.0f + (args.lens_k1 * scale) * r2 +
-		(args.lens_k2 * scale) * r2 * r2;
+	const float radial = 1.0f + args.lens_k1 * r2 + args.lens_k2 * r2 * r2;
 	const rtm::vec2 source_uv = center + delta * (radial * 0.5f);
 	return args.cameras[eye].generate_ray_through_uv(source_uv, args.projection_offsets[eye]);
 }
@@ -143,7 +122,20 @@ inline bool foveation_should_trace(const TRaXKernelArgs& args, uint32_t x, uint3
 inline void foveation_source_pixel(const TRaXKernelArgs& args, uint32_t x, uint32_t y,
 	uint32_t& source_x, uint32_t& source_y)
 {
-	const uint32_t rate = foveation_rate(args, x, y);
-	source_x = x - (x % rate);
-	source_y = y - (y % rate);
+	source_x = x;
+	source_y = y;
+	if(args.foveation_mid_rate <= 1u && args.foveation_outer_rate <= 1u)
+		return;
+	// Snapping can cross into a coarser region. Keep snapping until the source
+	// is a traced pixel there; coordinates only decrease, so this terminates.
+	for(;;)
+	{
+		const uint32_t rate = foveation_rate(args, source_x, source_y);
+		const uint32_t next_x = source_x - (source_x % rate);
+		const uint32_t next_y = source_y - (source_y % rate);
+		if(next_x == source_x && next_y == source_y)
+			return;
+		source_x = next_x;
+		source_y = next_y;
+	}
 }

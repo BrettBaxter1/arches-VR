@@ -300,7 +300,7 @@ inline void deinterleave_bits(uint i, uint& x, uint& y)
 
 #ifndef __riscv 
 template <typename N, typename P>
-inline void pregen_rays(const N* nodes, const P* prims, rtm::Mesh& mesh, uint framebuffer_width, uint framebuffer_height, const rtm::Camera& camera, uint bounces, std::vector<rtm::Ray>& rays, std::string ray_file = "", rtm::vec2 projection_offset = rtm::vec2(0.0f), const TRaXKernelArgs* lens_args = nullptr, uint32_t eye = 0u, uint32_t channel = 0u)
+inline void pregen_rays(const N* nodes, const P* prims, rtm::Mesh& mesh, uint framebuffer_width, uint framebuffer_height, const rtm::Camera& camera, uint bounces, std::vector<rtm::Ray>& rays, std::string ray_file = "", rtm::vec2 projection_offset = rtm::vec2(0.0f), const TRaXKernelArgs* lens_args = nullptr, uint32_t eye = 0u)
 {
 	const uint framebuffer_size = framebuffer_width * framebuffer_height;
 	printf("Generating bounce %d rays from %d path\n", bounces, framebuffer_size);
@@ -312,7 +312,7 @@ inline void pregen_rays(const N* nodes, const P* prims, rtm::Mesh& mesh, uint fr
 		uint32_t y = index / framebuffer_width;
 		rtm::RNG rng(index);
 
-		rtm::Ray ray = lens_args ? generate_lens_ray(*lens_args, eye, x, y, channel) :
+		rtm::Ray ray = lens_args ? generate_lens_ray(*lens_args, eye, x, y) :
 			camera.generate_ray_through_pixel(x, y, projection_offset, nullptr);
 	
 		for(uint i = 0; i < bounces; ++i)
@@ -364,30 +364,20 @@ inline void pregen_rays(const N* nodes, const P* prims, rtm::Mesh& mesh, uint fr
 		file_stream.close();
 	}
 }
-// Build exactly the channel planes consumed by the renderer, including bounce
-// benchmarks. Equal chromatic mappings share both storage and traversal work.
+// Build one RGB ray per pixel, including pregenerated bounce benchmarks.
 template <typename N, typename P>
 inline void pregen_lens_rays(const TRaXKernelArgs& args, const N* nodes, const P* prims,
 	rtm::Mesh& mesh, uint bounces, std::vector<rtm::Ray>& rays)
 {
 	const uint32_t pixels_per_eye = args.eye_width * args.eye_height;
-	rays.resize((size_t)lens_ray_count(args) * args.framebuffer_size);
+	rays.resize(args.framebuffer_size);
 	std::vector<rtm::Ray> eye_rays(pixels_per_eye);
-	uint32_t generated_slots = 0u;
-	for(uint32_t channel = 0; channel < 3u; ++channel)
+	for(uint32_t eye = 0; eye < args.eye_count; ++eye)
 	{
-		const uint32_t slot = lens_ray_slot(args, channel);
-		if(slot != generated_slots)
-			continue;
-		for(uint32_t eye = 0; eye < args.eye_count; ++eye)
-		{
-			pregen_rays(nodes, prims, mesh, args.eye_width, args.eye_height,
-				args.cameras[eye], bounces, eye_rays, "", args.projection_offsets[eye],
-				&args, eye, channel);
-			std::copy(eye_rays.begin(), eye_rays.end(),
-				rays.begin() + (size_t)slot * args.framebuffer_size + eye * pixels_per_eye);
-		}
-		++generated_slots;
+		pregen_rays(nodes, prims, mesh, args.eye_width, args.eye_height,
+			args.cameras[eye], bounces, eye_rays, "", args.projection_offsets[eye],
+			&args, eye);
+		std::copy(eye_rays.begin(), eye_rays.end(), rays.begin() + eye * pixels_per_eye);
 	}
 }
 
