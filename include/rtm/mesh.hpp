@@ -465,8 +465,7 @@ public:
 
 			case Kd:
 			{
-				rtm::vec3 kd(0.0f);
-				std::sscanf(data + index, "%f %f %f", &kd.x, &kd.y, &kd.z);
+				rtm::vec3 kd = read_vec3(data);
 				if(!materials.back().use_am)
 					materials.back().albedo = kd;
 				break;
@@ -474,8 +473,7 @@ public:
 
 			case Ke:
 			{
-				rtm::vec3 ke(0.0f);
-				std::sscanf(data + index, "%f %f %f", &ke.x, &ke.y, &ke.z);
+				rtm::vec3 ke = read_vec3(data);
 				if(rtm::length2(ke) > 0.0f)
 				{
 					materials.back().model = Material::EMISSIVE;

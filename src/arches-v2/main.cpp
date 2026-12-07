@@ -170,9 +170,6 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 	heap_address += args.framebuffer_size * sizeof(uint32_t);
 
 	args.pregen_rays = sim_config.get_int("pregen-rays");
-	args.multi_bounce = sim_config.get_int("multi-bounce") != 0;
-	args.max_bounces = sim_config.get_int("max-bounces");
-	args.samples_per_pixel = sim_config.get_int("samples-per-pixel");
 	uint pregen_bounce = sim_config.get_int("pregen-bounce");
 
 	args.light_dir = rtm::normalize(rtm::vec3(4.5f, 42.5f, 5.0f));

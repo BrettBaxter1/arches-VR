@@ -29,7 +29,7 @@ set_target_properties(arches PROPERTIES
   OUTPUT_NAME "arches"
   FOLDER "Applications"
   VS_DEBUGGER_WORKING_DIRECTORY "$<TARGET_FILE_DIR:arches>"
-  VS_DEBUGGER_COMMAND_ARGUMENTS "--scene-name=cornell-box --framebuffer-width=16 --framebuffer-height=16 --multi-bounce=0 --max-bounces=3 --samples-per-pixel=16"
+  VS_DEBUGGER_COMMAND_ARGUMENTS "--scene-name=cornell-box --framebuffer-width=16 --framebuffer-height=16"
 )
 
 arches_set_output_dirs(arches)
