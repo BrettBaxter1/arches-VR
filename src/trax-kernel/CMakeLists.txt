@@ -10,7 +10,9 @@ set(TRAX_HEADERS
   "stdafx.hpp"
 )
 
-add_executable(trax ${TRAX_SOURCES} ${TRAX_HEADERS})
+add_executable(trax ${TRAX_SOURCES} ${TRAX_HEADERS}
+  "../trax-postprocess-kernel/main.cpp"
+)
 
 set_target_properties(trax PROPERTIES
   OUTPUT_NAME "trax"
@@ -26,6 +28,7 @@ target_compile_features(trax PRIVATE cxx_std_20)
 file(TO_CMAKE_PATH "${ARCHES_DATASET_DIR}" ARCHES_DEFAULT_DATASET_DIR_CMAKE)
 target_compile_definitions(trax
   PRIVATE
+    TRAX_POSTPROCESS_NO_MAIN
     ARCHES_DEFAULT_DATASET_DIR="${ARCHES_DEFAULT_DATASET_DIR_CMAKE}"
 )
 

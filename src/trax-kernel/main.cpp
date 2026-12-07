@@ -3,10 +3,11 @@
 #include "include.hpp"
 #include "intersect.hpp"
 #include "custom-instr.hpp"
-#include "../trax-postprocess-kernel/postprocess.hpp"
 
 #ifndef __riscv
 #include "sim-config.hpp"
+
+void postprocess(const TRaXKernelArgs& args);
 #endif
 
 inline static uint32_t encode_pixel(rtm::vec3 in)
@@ -341,13 +342,8 @@ int main(int argc, char* argv[])
 	// Use the same chromatic/foveation reconstruction as the simulated second
 	// stage, reading the completed render into a separate destination buffer.
 	std::vector<uint32_t> postprocess_framebuffer(args.framebuffer_size);
-	for(uint32_t eye = 0; eye < args.eye_count; ++eye)
-	{
-		for(uint32_t y = 0; y < args.eye_height; ++y)
-			for(uint32_t x = 0; x < args.eye_width; ++x)
-				postprocess_framebuffer[eye * pixels_per_eye + y * args.eye_width + x] =
-					postprocess_pixel(args, eye, x, y);
-	}
+	args.postprocess_framebuffer = postprocess_framebuffer.data();
+	postprocess(args);
 
 	stbi_flip_vertically_on_write(true);
 	const uint32_t crop_x = (args.eye_width - args.display_width) / 2;
